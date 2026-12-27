@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://spatial-anomaly-backend.onrender.com/api/:path*"
+    }
+  ]
+}
