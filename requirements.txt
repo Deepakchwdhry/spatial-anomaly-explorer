@@ -1,6 +1,6 @@
 scanpy==1.11.1
 anndata==0.11.4
-scikit-learn==1.6.1
+scikit-learn==1.5.2
 fastapi>=0.110
 uvicorn[standard]>=0.27
 python-multipart
@@ -11,7 +11,3 @@ scipy==1.15.2
 numba==0.61.2
 llvmlite==0.44.0
 zarr==2.18.7
-
-# Optional, only for USE_SCIBERT=1:
-# torch
-# transformers
