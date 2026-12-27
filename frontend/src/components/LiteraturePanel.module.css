@@ -1,0 +1,126 @@
+.header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.title {
+  font-size: 15px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.geneBadge { margin-left: auto; }
+
+/* Skeleton */
+.loadingWrap { display: flex; flex-direction: column; gap: 8px; }
+.skeletonRow { height: 14px; }
+
+/* Error */
+.errorBox {
+  padding: 12px;
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  color: var(--error);
+}
+
+/* Concepts */
+.concepts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.chipName {
+  color: var(--text-secondary);
+  min-width: 140px;
+  font-size: 11px;
+}
+
+.chipBarWrap {
+  flex: 1;
+  height: 5px;
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.chipBar {
+  height: 100%;
+  background: var(--gradient-primary);
+  border-radius: 3px;
+  transition: width 0.6s ease;
+}
+
+.chipPct {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  min-width: 30px;
+  text-align: right;
+}
+
+/* Papers */
+.papers {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.paper {
+  padding: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  border-left: 3px solid var(--cyan);
+  transition: border-color var(--transition-fast);
+}
+
+.paper:hover { border-left-color: var(--purple); }
+
+.paperTitle {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--cyan-light);
+  text-decoration: none;
+  line-height: 1.4;
+  margin-bottom: 6px;
+}
+
+.paperTitle:hover { color: var(--purple-light); }
+
+.excerpt {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-style: italic;
+  line-height: 1.5;
+}
+
+.noResults {
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 8px 0;
+}
+
+.backendNote {
+  margin-top: 12px;
+  font-size: 11px;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}

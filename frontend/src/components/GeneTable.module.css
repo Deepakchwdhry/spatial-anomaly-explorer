@@ -1,0 +1,61 @@
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+
+.title {
+  font-size: 15px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.geneName {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--cyan-light);
+}
+
+.lfcCell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lfcValue {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  min-width: 36px;
+  color: var(--text-primary);
+}
+
+.lfcBar {
+  height: 6px;
+  background: var(--gradient-primary);
+  border-radius: 3px;
+  opacity: 0.7;
+  flex-shrink: 0;
+}
+
+.padjHot {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--error);
+  font-weight: 500;
+}
+
+.padjWarm {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--warning);
+}

@@ -1,0 +1,23 @@
+.header { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.title { font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.hint { font-size: 11px; color: var(--text-muted); line-height: 1.4; }
+
+.rateCell { display: flex; align-items: center; gap: 8px; }
+
+.rateBarWrap {
+  flex: 1;
+  height: 6px;
+  background: rgba(255,255,255,0.06);
+  border-radius: 3px;
+  overflow: hidden;
+  min-width: 40px;
+}
+
+.rateBar { height: 100%; border-radius: 3px; transition: width 0.5s ease; }
+
+.ratePct {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  min-width: 30px;
+  text-align: right;
+}

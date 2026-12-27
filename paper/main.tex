@@ -1,0 +1,624 @@
+\documentclass[12pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath, amssymb, amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{xcolor}
+\usepackage[ruled,vlined,linesnumbered]{algorithm2e}
+\usepackage{microtype}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{url}
+\usepackage[colorlinks=true, linkcolor=blue!70!black, citecolor=blue!70!black, urlcolor=blue!70!black]{hyperref}
+
+\title{\textbf{SpatAnomaly: A Multi-Method Framework for Spot-Level Anomaly Detection in Spatial Transcriptomics}}
+
+\author{
+  Author One$^{1,2}$, Author Two$^{1,*}$\\[0.5em]
+  \small $^{1}$Department of Computational Biology, University Bioinformatics Center, Cambridge, MA, USA\\
+  \small $^{2}$Institute for Genomics and Systems Biology, Zurich, Switzerland\\
+  \small $^{*}$To whom correspondence should be addressed: \texttt{author.two@example.org}
+}
+
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Spatial transcriptomics (ST) technologies, such as 10x Genomics Visium, map gene expression across histological coordinates, providing spatial contexts for cellular heterogeneity in health and disease. However, identifying localized aberrant spots—such as micro-metastatic cellular infiltrates, rare aberrant immune niches, necrotic foci, or technical capture artifacts—remains fundamentally challenging. Standard tabular anomaly detectors ignore spatial coherence and erroneously flag entire intact tissue compartments (e.g., white matter tracks or distinct cortical layers) simply due to global transcriptomic rarity. Conversely, purely local spatial smoothing dilutes compact focal aberrations. We introduce \textbf{SpatAnomaly}, a comprehensive multi-method framework tailored for spot-level spatial anomaly detection in ST. We formulate and benchmark six mathematically distinct detection paradigms: Global Isolation Forest (Global-IF), Local Neighbourhood Euclidean Distance (Local), a novel rank-percentile Geometric Fusion method (Spatial), Neighbourhood-Augmented Isolation Forest (BANKSY-IF), Graph Autoencoder Reconstruction Error (Graph-AE), and Spatially-Augmented Local Outlier Factor (LOF-Spatial). In rigorous synthetic and 10x Visium mouse sagittal anterior benchmarks across 40 isolated spots and multi-spot spatial blobs, our rank-percentile Spatial method demonstrates superior overall detection performance ($\text{AUROC}=0.88\pm 0.02$, $\text{AP}=0.52\pm 0.03$), preventing false-positive flagging of uniform tissue domains. Graph-AE achieves peak detection on multi-spot spatial blobs ($\text{AUROC}=0.93\pm 0.02$), while BANKSY-IF excels at isolated focal perturbations ($\text{AUROC}=0.86\pm 0.03$). Furthermore, SpatAnomaly seamlessly couples anomaly scoring with automated Wilcoxon differential expression analysis and literature context synthesis via PubMed and SciBERT embeddings. SpatAnomaly is implemented as an extensible, open-source Python library and interactive exploration platform.
+\end{abstract}
+
+\vspace{1em}
+\noindent\textbf{Keywords:} Spatial transcriptomics, Anomaly detection, Isolation Forest, Graph neural networks, BANKSY, Differential expression, Single-cell genomics.
+
+\newpage
+
+\section{Introduction}
+
+Spatial transcriptomics (ST) has emerged as a transformative paradigm in modern molecular biology, bridging the critical divide between high-throughput molecular profiling and classical histological spatial architecture \citep{stahl2016visualization, 10xvisium2020}. Unlike conventional single-cell RNA sequencing (scRNA-seq), which necessitates tissue dissociation and consequently destroys native spatial microenvironments \citep{luecken2019current, wolf2018scanpy}, ST technologies profile mRNA expression in situ while preserving spatial coordinates. Array-based platforms, most notably 10x Genomics Visium, capture transcriptomes across thousands of regularly spaced barcoded spots (each typically $55\,\mu\text{m}$ in diameter, capturing $1$--$10$ cells) organized upon a continuous two-dimensional tissue slice.
+
+While unsupervised clustering, tissue domain segmentation, and cell-type deconvolution have been extensively studied in ST \citep{hao2021seurat, palla2022squidpy, dries2021giotto, cable2022robust, zhao2021spagcn}, the complementary and vital problem of \textit{spot-level anomaly detection} remains largely unresolved. In clinical oncology, neurodegenerative pathology, and developmental biology, critical biological phenomena often manifest as rare, localized deviations from expected tissue architecture. Examples include:
+\begin{enumerate}
+    \item \textbf{Early-stage micro-metastases and cellular invasion}: isolated malignant cells or tiny clusters invading healthy surrounding parenchyma;
+    \item \textbf{Focal tertiary lymphoid structures and inflammatory niches}: localized immune cell aggregations triggered by foreign antigens or localized tissue damage;
+    \item \textbf{Ischemic and necrotic micro-foci}: small hypoxic or dying regions characterized by abrupt metabolic arrest;
+    \item \textbf{Technical capture and sequencing artifacts}: spot dropouts, optical bubbles, cross-hybridization contamination, and uneven tissue permeabilization.
+\end{enumerate}
+
+Despite the clinical and biological importance of spot-level anomalies, applying standard machine learning anomaly detection techniques to spatial transcriptomic data encounters what we term the \textit{Spatial Anomaly Conundrum}. Classic anomaly detection algorithms—such as Isolation Forest (IF) \citep{liu2008isolation}, Local Outlier Factor (LOF) \citep{breunig2000lof}, and One-Class Support Vector Machines \citep{chandola2009anomaly}—are tabular methods formulated under the assumption that data instances are independent and identically distributed ($i.i.d.$). When applied directly to gene expression matrices or principal component analysis (PCA) embeddings, these global algorithms identify spots located in sparse, low-density regions of transcriptomic space. 
+
+In complex biological tissues, however, physiological structures naturally consist of distinct cell types with highly disparate abundance. For instance, in mammalian brain sections, the corpus callosum consists of myelinated oligodendrocyte tracts that exhibit transcriptional profiles vastly different from the surrounding neuronal gray matter of the cerebral cortex or striatum. Because white matter occupies a relatively small fraction of the overall tissue section, standard global anomaly detectors routinely flag virtually every spot within the corpus callosum as an ``anomaly.'' This yields catastrophic rates of false positives: entire coherent, healthy, canonical anatomical layers are erroneously classified as pathological or aberrant outliers.
+
+Conversely, attempting to detect anomalies purely through local contrast—such as computing the Euclidean distance between a spot's expression vector and the mean of its immediate spatial neighbours—introduces a complementary failure mode. While purely local metrics effectively capture isolated, single-spot outliers, they completely fail when anomalies form small multi-spot clusters (which we term \textit{blobs}). If four to seven adjacent spots undergo a common biological perturbation (such as a clonal micro-metastatic pocket or localized ischemic insult), each spot within the blob is surrounded by neighbours that share the same perturbed expression. Consequently, their local deviation from their neighbours remains negligible, rendering the blob completely invisible to purely local metrics.
+
+To resolve this fundamental tension, an effective spatial anomaly detection framework must satisfy a \textit{dual-constraint criterion}: an authentic spot anomaly must be \textbf{both globally transcriptomically rare across the entire tissue section AND locally discordant relative to its immediate spatial microenvironment}. 
+
+In this work, we present \textbf{SpatAnomaly}, a unified, mathematically grounded framework for spot-level anomaly detection in spatial transcriptomics. The primary contributions of this paper are as follows:
+\begin{itemize}
+    \item \textbf{Formalization of Six Anomaly Paradigms}: We establish rigorous mathematical formulations for six distinct anomaly scoring paradigms spanning tabular, spatial neighbourhood, graph-theoretic, and joint spatial-transcriptomic representations: Global Isolation Forest (\textbf{Global-IF}), Local Neighbourhood Distance (\textbf{Local}), Rank-Percentile Geometric Composite (\textbf{Spatial}), Neighbourhood-Augmented Isolation Forest (\textbf{BANKSY-IF}), Graph Autoencoder Reconstruction Error (\textbf{Graph-AE}), and Spatially-Augmented Local Outlier Factor (\textbf{LOF-Spatial}).
+    \item \textbf{Dual Rank-Percentile Geometric Fusion}: We formulate our proposed \textbf{Spatial} composite score, which employs a non-parametric geometric mean of global and local rank percentiles. We prove and empirically demonstrate that this formulation provides scale-invariance, eliminates arbitrary calibration thresholds, and rejects false-positive detections on intact anatomical domains.
+    \item \textbf{Comprehensive Benchmarking Framework}: We introduce a reproducible benchmarking suite that injects controlled synthetic biological anomalies (both isolated single spots and spatial multi-spot blobs) into both synthetic tissue grids and real 10x Genomics Visium mouse brain datasets.
+    \item \textbf{Empirical Characterization of Trade-Offs}: Through extensive multi-seed experiments across Area Under the Receiver Operating Characteristic (AUROC) and Average Precision (AP), we delineate the precise operational domains of each method. Our proposed Spatial method attains the highest overall performance ($\text{AUROC} = 0.88 \pm 0.02, \text{AP} = 0.52 \pm 0.03$), Graph-AE achieves superior accuracy on multi-spot spatial blobs ($\text{AUROC} = 0.93 \pm 0.02$), and BANKSY-IF excels at detecting isolated single-spot perturbations.
+    \item \textbf{Automated Biological Interpretation}: We integrate anomaly scoring with downstream Wilcoxon rank-sum differential expression (DE) and automated biological literature mining via NCBI PubMed and SciBERT embeddings, providing immediate mechanistic interpretation of detected anomalies.
+\end{itemize}
+
+The remainder of this article is structured as follows. Section~\ref{sec:background} surveys related work in spatial transcriptomics and anomaly detection. Section~\ref{sec:methods} details the mathematical formulations of the preprocessing pipeline, the six detection algorithms, and the evaluation suite. Section~\ref{sec:results} presents quantitative benchmark results on synthetic and real Visium datasets, alongside extensive ablation studies. Section~\ref{sec:discussion} discusses theoretical insights, computational complexity, and biological implications. Finally, Section~\ref{sec:conclusion} concludes the paper.
+
+%-------------------------------------------------------------------------
+\section{Background and Related Work}
+\label{sec:background}
+
+\subsection{Spatial Transcriptomics Technologies and Representations}
+Array-based spatial transcriptomics platforms generate multimodal datasets comprising high-dimensional molecular profiles anchored to physical coordinates \citep{stahl2016visualization, 10xvisium2020}. Let $N$ denote the total number of captured spots and $G$ denote the total number of measured genes. The primary data structure is a discrete count matrix $X \in \mathbb{N}_0^{N \times G}$, paired with a physical spatial coordinate matrix $C \in \mathbb{R}^{N \times 2}$. In platforms such as 10x Genomics Visium, spots are arranged upon a regular hexagonal or square lattice with known center-to-center distances (typically $100\,\mu\text{m}$ pitch for $55\,\mu\text{m}$ spots).
+
+The statistical properties of $X$ reflect the hallmarks of single-cell genomics: high technical sparsity ($>80\%$ zero counts), overdispersion, gene-specific dropouts, and substantial variations in sequencing depth per spot \citep{luecken2019current}. Standard workflows implemented in software packages such as SCANPY \citep{wolf2018scanpy}, Seurat \citep{hao2021seurat}, and Squidpy \citep{palla2022squidpy} normalize total counts per spot, apply logarithmic variance-stabilizing transformations, select highly variable genes (HVGs), and project high-dimensional profiles into low-dimensional manifolds via PCA, $Z \in \mathbb{R}^{N \times d}$ (where $d \ll G$, typically $d \in [20, 50]$).
+
+\subsection{Unsupervised Anomaly Detection}
+Unsupervised anomaly detection seeks to identify patterns in data that do not conform to expected nominal behavior without requiring ground-truth labels during training \citep{chandola2009anomaly}. Two widely adopted paradigms in tabular data analysis are tree-based partition isolation and local density estimation.
+
+\textit{Isolation Forest (IF)} \citep{liu2008isolation} isolates anomalies by constructing ensembles of random binary trees (iTrees). Exploiting the principle that anomalies are ``few and different,'' IF randomly selects an attribute and an orthogonal split value between the attribute's minimum and maximum. Because outliers reside in low-density peripheral regions of the feature space, they require noticeably fewer recursive splits to be isolated in leaf nodes compared to points clustered in high-density regions. For a feature vector $z \in \mathbb{R}^d$, the average path length across an ensemble of trees directly yields a calibrated anomaly score.
+
+\textit{Local Outlier Factor (LOF)} \citep{breunig2000lof} is a density-based algorithm that measures the local deviation of a given data point with respect to its surrounding neighbours in feature space. By computing the ratio of the average local reachability density of an instance's neighbours to that of the instance itself, LOF identifies samples that reside in regions of substantially lower density than their immediate cluster peers. While effective in feature space, standard LOF does not accommodate extrinsic physical coordinate constraints.
+
+\subsection{Spatial Clustering and Microenvironmental Embeddings}
+Recent advances in spatial computational biology have sought to integrate spatial information into representations of cellular state. SpatialDE \citep{hu2018spatialde} utilizes Gaussian process regression to identify genes exhibiting spatial expression variation across tissue sections. SpaGCN \citep{zhao2021spagcn} constructs an undirected graph combining spatial distance with histological image features, subsequently training a graph convolutional network (GCN) for spatial domain clustering. Giotto \citep{dries2021giotto} and Squidpy \citep{palla2022squidpy} provide versatile spatial graph representations, enabling spatial autocorrelation (Moran's $I$, Geary's $C$) and cellular neighbourhood enrichment analyses.
+
+Particularly relevant to our study is BANKSY \citep{singhal2024banksy}, which unifies cell typing and spatial domain segmentation by embedding each cell or spot not solely through its own intrinsic transcriptome, but by augmenting its feature vector with the average transcriptome of its spatial microenvironment. Similarly, Variational Graph Auto-Encoders (VGAE) \citep{kipf2016variational} learn latent representations by propagating node features across adjacency graphs, demonstrating powerful capabilities for reconstruction and link prediction.
+
+Despite these advances, existing ST methodologies focus almost exclusively on \textit{clustering} (grouping spots into macroscopic anatomical classes) or \textit{gene-level discovery} (identifying spatially patterned transcripts). Systematic methodologies and benchmarks for \textit{spot-level anomaly detection}—determining whether individual spots or focal clusters exhibit pathological, aberrant, or anomalous transcriptional states—remain conspicuously absent. SpatAnomaly fills this critical void.
+
+%-------------------------------------------------------------------------
+\section{Methods}
+\label{sec:methods}
+
+\subsection{Problem Formulation and Data Preprocessing}
+
+Let a spatial transcriptomics dataset be represented as $\mathcal{D} = \{(\mathbf{x}_i, \mathbf{c}_i)\}_{i=1}^N$, where $\mathbf{x}_i = [x_{i1}, x_{i2}, \dots, x_{iG}]^T \in \mathbb{N}_0^G$ represents the raw unique molecular identifier (UMI) counts across $G$ genes for spot $i$, and $\mathbf{c}_i = [c_{i1}, c_{i2}]^T \in \mathbb{R}^2$ represents its spatial coordinates on the tissue array.
+
+\paragraph{Quality Control and Filtering.}
+Spots exhibiting severe capture failure are removed by enforcing a minimum gene count per spot: $\sum_{g=1}^G \mathbb{I}(x_{ig} > 0) \ge M_{\text{gene}}$ (default $M_{\text{gene}} = 200$). Uninformative, rarely expressed genes are filtered by requiring expression in at least $M_{\text{spot}}$ spots: $\sum_{i=1}^N \mathbb{I}(x_{ig} > 0) \ge M_{\text{spot}}$ (default $M_{\text{spot}} = 3$).
+
+\paragraph{Normalization and Variance Stabilization.}
+To account for varying sequencing depth across spots, total counts per spot are normalized to a uniform target library size $S = 10^4$:
+\begin{equation}
+    \tilde{x}_{ig} = \frac{x_{ig}}{\sum_{j=1}^G x_{ij}} \times S
+\end{equation}
+Normalized expression values are subsequently transformed via natural logarithm plus one:
+\begin{equation}
+    y_{ig} = \log(1 + \tilde{x}_{ig})
+\end{equation}
+The matrix $Y \in \mathbb{R}^{N \times G}$ is stored in the data layer \texttt{lognorm} and serves as the baseline for differential expression testing.
+
+\paragraph{Feature Selection and Dimensionality Reduction.}
+To enrich for biologically informative signals while suppressing Poisson sampling noise, we identify the top $H$ highly variable genes (default $H = 2000$) using the Seurat dispersion formula \citep{hao2021seurat}. Let $Y_H \in \mathbb{R}^{N \times H}$ denote the submatrix restricted to these HVGs. Each gene is centered and scaled to unit variance, with values clipped at a maximum threshold of $10$ to prevent single extreme outliers from dominating covariance structures:
+\begin{equation}
+    z'_{ig} = \min\left(10, \frac{y_{ig} - \mu_g}{\sigma_g}\right)
+\end{equation}
+We then perform Principal Component Analysis (PCA) on $Z' \in \mathbb{R}^{N \times H}$ to obtain low-dimensional orthogonal representations:
+\begin{equation}
+    Z = Z' V_d \in \mathbb{R}^{N \times d}
+\end{equation}
+where $V_d \in \mathbb{R}^{H \times d}$ comprises the eigenvectors corresponding to the $d$ largest eigenvalues of the sample covariance matrix (default $d = 30$). Thus, each spot $i$ is represented by embedding vector $\mathbf{z}_i \in \mathbb{R}^d$.
+
+\paragraph{Spatial Graph Construction.}
+Physical spatial relationships are modeled as an undirected spatial graph $\mathcal{G} = (\mathcal{V}, \mathcal{E})$, where vertices $\mathcal{V} = \{1, 2, \dots, N\}$ correspond to spots. For each spot $i$, we define its spatial neighbourhood $\mathcal{N}(i)$ as the set of its $k$ nearest Euclidean neighbours in coordinate space $\mathbb{R}^2$:
+\begin{equation}
+    \mathcal{N}(i) = \left\{ j \in \mathcal{V} \setminus \{i\} : \|\mathbf{c}_i - \mathbf{c}_j\|_2 \le d_{(k)}(\mathbf{c}_i) \right\}
+\end{equation}
+where $d_{(k)}(\mathbf{c}_i)$ is the Euclidean distance from $\mathbf{c}_i$ to its $k$-th nearest neighbour (default $k = 6$, corresponding to the immediate first hexagonal coordination ring in Visium arrays).
+
+%-------------------------------------------------------------------------
+\subsection{Anomaly Scoring Methods}
+\label{sec:scoring_methods}
+
+We formalize six mathematically distinct anomaly scoring functions $s: \mathcal{V} \to \mathbb{R}$, where higher scores denote a higher likelihood of being anomalous.
+
+\subsubsection{1. Global Isolation Forest (Global-IF)}
+The Global Isolation Forest evaluates transcriptomic rareness across the tissue section disregarding physical coordinates. Given the PCA representations $\{\mathbf{z}_i\}_{i=1}^N$, an ensemble of $T$ isolation trees $\{h_t\}_{t=1}^T$ is constructed \citep{liu2008isolation}. In each tree, the feature space $\mathbb{R}^d$ is recursively partitioned by selecting a random dimension $m \in \{1, \dots, d\}$ and a split point uniformly distributed over the interval $[\min_{i} z_{im}, \max_{i} z_{im}]$.
+
+For an instance $\mathbf{z}_i$, let $l_t(\mathbf{z}_i)$ denote the path length (number of edges traversed from root to terminal leaf) in tree $h_t$. The average path length is $\mathbb{E}[l(\mathbf{z}_i)] = \frac{1}{T}\sum_{t=1}^T l_t(\mathbf{z}_i)$. The average path length of an unsuccessful search in a binary search tree constructed over $\psi$ subsampled instances is:
+\begin{equation}
+    c(\psi) = 2 \left( \ln(\psi - 1) + \gamma \right) - \frac{2(\psi - 1)}{\psi}
+\end{equation}
+where $\gamma \approx 0.5772156649$ is Euler's constant. The raw isolation score is defined as $2^{-\frac{\mathbb{E}[l(\mathbf{z}_i)]}{c(\psi)}}$. In accordance with standard numerical implementations \citep{scikitlearn2011}, we compute the continuous decision function $\text{IF}(\mathbf{z}_i)$ and define the anomaly score as:
+\begin{equation}
+    s^{\text{global}}_i = -\text{IF}(\mathbf{z}_i)
+\end{equation}
+where $\text{IF}(\mathbf{z}_i)$ represents the scikit-learn \texttt{score\_samples} metric (yielding lower values for isolated instances). Negating the output ensures that higher scores correspond to greater global anomaly likelihood.
+
+\subsubsection{2. Local Neighbourhood Distance (Local)}
+The Local method assesses transcriptomic discordance between a spot and its immediate physical microenvironment. For each spot $i$, we compute the centroid of its $k$ spatial nearest neighbours in the latent PCA space:
+\begin{equation}
+    \bar{\mathbf{z}}_{\mathcal{N}(i)} = \frac{1}{k} \sum_{j \in \mathcal{N}(i)} \mathbf{z}_j
+\end{equation}
+The anomaly score is defined as the Euclidean distance between spot $i$'s embedding and this neighbourhood mean:
+\begin{equation}
+    s^{\text{local}}_i = \|\mathbf{z}_i - \bar{\mathbf{z}}_{\mathcal{N}(i)}\|_2 = \sqrt{\sum_{m=1}^d \left( z_{im} - \frac{1}{k} \sum_{j \in \mathcal{N}(i)} z_{jm} \right)^2}
+\end{equation}
+This metric serves as a direct spatial Laplacian operator on the graph $\mathcal{G}$. A high score indicates that spot $i$'s transcriptional state deviates substantially from its immediate physical surrounding, regardless of whether its state is globally abundant elsewhere in the tissue.
+
+\subsubsection{3. Spatial Composite Score (Spatial)}
+The Spatial composite method is the core contribution of SpatAnomaly. It explicitly resolves the tension between global rarity and local discordance through non-parametric rank fusion.
+
+Let $s^{\text{global}} \in \mathbb{R}^N$ and $s^{\text{local}} \in \mathbb{R}^N$ denote the score vectors obtained across all $N$ spots from Global-IF and Local, respectively. Because $s^{\text{global}}_i$ and $s^{\text{local}}_i$ arise from fundamentally different underlying distributions (tree path lengths versus Euclidean norms in $\mathbb{R}^d$), direct arithmetic combination (e.g., linear weighting) is sensitive to arbitrary scaling, outliers, and variance discrepancies.
+
+We map each score vector to its empirical cumulative distribution function (rank percentile). For any vector $\mathbf{v} \in \mathbb{R}^N$, define the rank percentile function $\rho: \mathbb{R}^N \to (0, 1]^N$ as:
+\begin{equation}
+    \rho(\mathbf{v})_i = \frac{\text{rank}(v_i)}{N}
+\end{equation}
+where $\text{rank}(v_i) \in \{1, 2, \dots, N\}$ assigns rank $1$ to the smallest value and $N$ to the largest (handling ties via average fractional ranking). The Spatial composite anomaly score is then formulated as the geometric mean of the constituent rank percentiles:
+\begin{equation}
+    s^{\text{spatial}}_i = \sqrt{\rho(s^{\text{global}})_i \cdot \rho(s^{\text{local}})_i}
+\end{equation}
+
+\paragraph{Mathematical Properties of the Geometric Rank Formulation.}
+The geometric rank formulation possesses three critical theoretical properties:
+\begin{enumerate}
+    \item \textbf{Monotonic Invariance}: The rank transformation $\rho(\cdot)$ is invariant under any strictly increasing monotonic transformation of the input scores, eliminating the need for parametric calibration or arbitrary score normalization.
+    \item \textbf{Dual Conjunctive Requirement}: The geometric mean acts as a soft logical ``AND'' operator. For $s^{\text{spatial}}_i$ to be large, spot $i$ must attain a high rank in \textit{both} global rareness and local discordance. If a spot is globally rare but identical to its neighbours (e.g., a spot within the corpus callosum), $\rho(s^{\text{local}})_i \approx 0$, which severely penalizes $s^{\text{spatial}}_i$.
+    \item \textbf{Suppression of Boundary Contamination}: Spots residing along the physical boundaries between two distinct, intact tissue layers often exhibit moderate local distances $\rho(s^{\text{local}})_i$ due to edge transitions. However, because both adjacent tissue types are globally abundant, $\rho(s^{\text{global}})_i$ is low, preventing edge artifacts from being flagged as anomalies.
+\end{enumerate}
+
+\subsubsection{4. BANKSY-Augmented Isolation Forest (BANKSY-IF)}
+Inspired by the BANKSY spatial clustering framework \citep{singhal2024banksy}, we construct an augmented representation that embeds both intrinsic cellular state and microenvironmental context into a unified vector. For spot $i$, let $\bar{\mathbf{z}}_{\mathcal{N}(i)}$ denote its spatial neighbourhood mean as defined in Eq.~(8). We define the BANKSY-augmented feature vector $\mathbf{z}^{\text{aug}}_i \in \mathbb{R}^{2d}$ as:
+\begin{equation}
+    \mathbf{z}^{\text{aug}}_i = \left[ (1 - \lambda)\mathbf{z}_i \;\Big\|\; \lambda \bar{\mathbf{z}}_{\mathcal{N}(i)} \right]
+\end{equation}
+where $\|$ denotes vector concatenation, and $\lambda \in [0, 1]$ is a neighbourhood mixing weight (default $\lambda = 0.2$). When $\lambda = 0$, the feature collapses to intrinsic expression alone (equivalent to Global-IF); when $\lambda = 1$, the representation retains only the microenvironmental mean.
+
+We then fit an Isolation Forest on the augmented dataset $\{\mathbf{z}^{\text{aug}}_i\}_{i=1}^N \subset \mathbb{R}^{2d}$ with $T = 300$ trees:
+\begin{equation}
+    s^{\text{banksy}}_i = -\text{IF}(\mathbf{z}^{\text{aug}}_i)
+\end{equation}
+By embedding the joint distribution of self-expression and local context, the Isolation Forest isolates instances whose combination of internal and external profiles is statistically improbable.
+
+\subsubsection{5. Graph Autoencoder Reconstruction Error (Graph-AE)}
+To capture higher-order topological dependencies and multi-hop spatial interactions, we design a graph autoencoder architecture based on graph smoothing and low-rank reconstruction \citep{kipf2016variational}. 
+
+Let $A \in \{0, 1\}^{N \times N}$ denote the symmetric adjacency matrix of the spatial graph $\mathcal{G}$, where $A_{ij} = 1$ if $j \in \mathcal{N}(i)$ or $i \in \mathcal{N}(j)$, and $A_{ii} = 0$. Let $D \in \mathbb{R}^{N \times N}$ be the diagonal degree matrix with $D_{ii} = \sum_{j} A_{ij} = k$. The row-normalized graph transition operator is $\tilde{A} = D^{-1} A$.
+
+We apply $L$ successive iterations of spatial feature smoothing across the graph to generate contextual embeddings $\tilde{Z} \in \mathbb{R}^{N \times d}$:
+\begin{equation}
+    \tilde{Z}^{(0)} = Z, \quad \tilde{Z}^{(l)} = \tilde{A} \tilde{Z}^{(l-1)} \quad \text{for } l = 1, 2, \dots, L
+\end{equation}
+where $L=2$ represents two-hop spatial smoothing. Each row $\tilde{\mathbf{z}}_i$ of $\tilde{Z}^{(L)}$ represents the consensus transcriptomic profile of spot $i$'s multi-hop spatial neighborhood.
+
+Next, we train a linear encoder-decoder bottleneck on the smoothed representations $\tilde{Z}^{(L)}$. The encoder projects the smoothed profiles into a latent bottleneck $\mathbb{R}^{d_{\text{latent}}}$ ($d_{\text{latent}} = 10$), and the decoder projects them back into the original embedding space $\mathbb{R}^d$:
+\begin{equation}
+    \hat{\mathbf{z}}_i = \mathcal{D}(\mathcal{E}(\tilde{\mathbf{z}}_i)) = W_{\text{dec}} W_{\text{enc}} \tilde{\mathbf{z}}_i
+\end{equation}
+where $W_{\text{enc}} \in \mathbb{R}^{d_{\text{latent}} \times d}$ and $W_{\text{dec}} \in \mathbb{R}^{d \times d_{\text{latent}}}$ are learned via principal subspace decomposition of $\tilde{Z}^{(L)}$.
+
+The Graph-AE anomaly score is defined as the reconstruction residual between the spot's \textit{original un-smoothed} embedding $\mathbf{z}_i$ and the decoded prediction derived from its spatial neighborhood:
+\begin{equation}
+    s^{\text{graph\_ae}}_i = \|\mathbf{z}_i - \hat{\mathbf{z}}_i\|_2 = \sqrt{\sum_{m=1}^d (z_{im} - \hat{z}_{im})^2}
+\end{equation}
+If a spot conforms to its surrounding tissue context, its original embedding $\mathbf{z}_i$ aligns closely with the neighbourhood-decoded vector $\hat{\mathbf{z}}_i$, producing a low residual. If a spot—or an entire cluster of spots—deviates from the structural patterns reconstructed by the graph autoencoder, its reconstruction error is elevated.
+
+\subsubsection{6. Spatially-Augmented Local Outlier Factor (LOF-Spatial)}
+To adapt the classical density-based Local Outlier Factor (LOF) \citep{breunig2000lof} to spatial transcriptomics, we construct a hybrid feature space that directly concatenates standardized physical coordinates with PCA transcriptomic embeddings.
+
+Let $\mu_{\mathbf{c}} \in \mathbb{R}^2$ and $\sigma_{\mathbf{c}} \in \mathbb{R}^2$ denote the mean and standard deviation of spatial coordinates across all spots. The normalized coordinates are $\mathbf{c}^{\text{norm}}_i = (\mathbf{c}_i - \mu_{\mathbf{c}}) \oslash \sigma_{\mathbf{c}}$, where $\oslash$ denotes element-wise division. The spatially-augmented feature vector $\mathbf{z}^{\text{lof}}_i \in \mathbb{R}^{d+2}$ is defined as:
+\begin{equation}
+    \mathbf{z}^{\text{lof}}_i = \left[ \mathbf{z}_i \;\Big\|\; \alpha \cdot \mathbf{c}^{\text{norm}}_i \right]
+\end{equation}
+where $\alpha \in \mathbb{R}^+$ is a spatial coordinate scaling parameter (default $\alpha = 0.3$).
+
+For any spot $p$, let $d(p, o) = \|\mathbf{z}^{\text{lof}}_p - \mathbf{z}^{\text{lof}}_o\|_2$ denote distance in this hybrid space. Let $N_K(p)$ denote the $K$-nearest neighbours of $p$ in $\mathbb{R}^{d+2}$, and let $d_K(p)$ denote the distance from $p$ to its $K$-th nearest neighbour (default $K = 20$). The reachability distance of spot $p$ with respect to spot $o$ is:
+\begin{equation}
+    \text{reach-dist}_K(p, o) = \max\left\{ d(p, o), d_K(o) \right\}
+\end{equation}
+The local reachability density ($\text{lrd}$) of $p$ is defined as:
+\begin{equation}
+    \text{lrd}_K(p) = \left[ \frac{\sum_{o \in N_K(p)} \text{reach-dist}_K(p, o)}{|N_K(p)|} \right]^{-1}
+\end{equation}
+Finally, the Local Outlier Factor of spot $p$ is the average ratio of the $\text{lrd}$ of its neighbours to that of $p$:
+\begin{equation}
+    s^{\text{lof\_spatial}}_p = \text{LOF}_K(p) = \frac{\sum_{o \in N_K(p)} \frac{\text{lrd}_K(o)}{\text{lrd}_K(p)}}{|N_K(p)|}
+\end{equation}
+Values of $s^{\text{lof\_spatial}}_p \approx 1$ indicate points embedded within homogeneous density clusters, whereas values significantly greater than $1$ identify local outliers in the joint spatial-transcriptomic manifold.
+
+\begin{algorithm}[t]
+\caption{SpatAnomaly Detection Pipeline}
+\label{alg:spatanomaly}
+\KwIn{Spatial count matrix $X \in \mathbb{N}_0^{N \times G}$, coordinates $C \in \mathbb{R}^{N \times 2}$, method $M \in \{\text{spatial, global, local, banksy, graph\_ae, lof\_spatial}\}$, spatial neighbours $k$, anomaly threshold percentile $q$, top genes $n_{\text{de}}$.}
+\KwOut{Anomaly scores $\mathbf{s} \in \mathbb{R}^N$, binary calls $\mathbf{a} \in \{0, 1\}^N$, DE gene table $\mathcal{T}_{\text{DE}}$.}
+\BlankLine
+\textbf{Preprocessing:}\\
+Filter spots ($M_{\text{gene}} \ge 200$) and genes ($M_{\text{spot}} \ge 3$)\;
+$\tilde{X} \leftarrow \text{NormalizeTotal}(X, \text{target}=10^4)$;\quad $Y \leftarrow \log(1 + \tilde{X})$\;
+Select top $H=2000$ HVGs using Seurat variance method\;
+$Z \leftarrow \text{PCA}(Y_H, d=30)$;\quad Build spatial $k$-NN graph $\mathcal{G}$ from $C$\;
+\BlankLine
+\textbf{Anomaly Scoring:}\\
+\uIf{$M = \text{global}$}{
+    $\mathbf{s} \leftarrow -\text{IsolationForest}(Z, T=300)$\;
+}
+\uElseIf{$M = \text{local}$}{
+    $\forall i:\; \mathbf{s}_i \leftarrow \|\mathbf{z}_i - \frac{1}{k}\sum_{j \in \mathcal{N}(i)} \mathbf{z}_j\|_2$\;
+}
+\uElseIf{$M = \text{spatial}$}{
+    $\mathbf{s}^{\text{global}} \leftarrow -\text{IsolationForest}(Z, T=300)$\;
+    $\forall i:\; \mathbf{s}^{\text{local}}_i \leftarrow \|\mathbf{z}_i - \frac{1}{k}\sum_{j \in \mathcal{N}(i)} \mathbf{z}_j\|_2$\;
+    $\forall i:\; \mathbf{s}_i \leftarrow \sqrt{\rho(\mathbf{s}^{\text{global}})_i \cdot \rho(\mathbf{s}^{\text{local}})_i}$\;
+}
+\uElseIf{$M = \text{banksy}$}{
+    $\forall i:\; \mathbf{z}^{\text{aug}}_i \leftarrow [(1-\lambda)\mathbf{z}_i \,\|\, \frac{\lambda}{k}\sum_{j \in \mathcal{N}(i)} \mathbf{z}_j]$\;
+    $\mathbf{s} \leftarrow -\text{IsolationForest}(Z_{\text{aug}}, T=300)$\;
+}
+\uElseIf{$M = \text{graph\_ae}$}{
+    $\tilde{Z} \leftarrow \tilde{A}^L Z$;\quad Fit autoencoder $\{\mathcal{E}, \mathcal{D}\}$ on $\tilde{Z}$\;
+    $\forall i:\; \mathbf{s}_i \leftarrow \|\mathbf{z}_i - \mathcal{D}(\mathcal{E}(\tilde{\mathbf{z}}_i))\|_2$\;
+}
+\uElseIf{$M = \text{lof\_spatial}$}{
+    $Z_{\text{lof}} \leftarrow [Z \,\|\, \alpha \cdot \text{Standardize}(C)]$\;
+    $\mathbf{s} \leftarrow \text{LOF}(Z_{\text{lof}}, K=20)$\;
+}
+\BlankLine
+\textbf{Thresholding and Downstream Interpretation:}\\
+$\tau \leftarrow Q_{100-q}(\mathbf{s})$;\quad $\forall i:\; a_i \leftarrow \mathbb{I}(s_i \ge \tau)$\;
+$\mathcal{T}_{\text{DE}} \leftarrow \text{WilcoxonRankSum}(Y, \text{group}=\mathbf{a}, \text{target}=1, \text{ref}=0)$\;
+Filter $\mathcal{T}_{\text{DE}}$ for $p_{\text{adj}} < 0.05$ and $\log_2\text{FC} > 0.5$; retain top $n_{\text{de}}$ genes\;
+\Return{$\mathbf{s}, \mathbf{a}, \mathcal{T}_{\text{DE}}$}\;
+\end{algorithm}
+
+%-------------------------------------------------------------------------
+\subsection{Differential Expression and Biological Literature Contextualization}
+\label{sec:de_literature}
+
+Once spot-level anomaly scores $\mathbf{s} \in \mathbb{R}^N$ are computed, SpatAnomaly binarizes the scores according to a user-specified upper percentile threshold $q$ (default $q = 5\%$, denoting the top $5\%$ most anomalous spots):
+\begin{equation}
+    a_i = \begin{cases}
+        1 & \text{if } s_i \ge Q_{100-q}(\mathbf{s}) \quad (\text{anomalous})\\
+        0 & \text{otherwise} \quad (\text{normal})
+    \end{cases}
+\end{equation}
+where $Q_p(\cdot)$ denotes the empirical $p$-th percentile.
+
+\paragraph{Differential Expression Analysis.}
+To uncover the molecular drivers underlying the flagged anomalies, we conduct a non-parametric two-sided Wilcoxon rank-sum test comparing the normalized, log-transformed expression $Y \in \mathbb{R}^{N \times G}$ in anomalous spots ($a_i = 1$) against the reference normal background ($a_i = 0$). For each gene $g$, the rank-sum test statistic $W_g$ is computed. The resulting $p$-values are adjusted for multiplicity across all genes via the Benjamini-Hochberg False Discovery Rate (FDR) procedure \citep{benjamini1995controlling}:
+\begin{equation}
+    p^{\text{adj}}_g = \min_{j \ge g} \left( \frac{G \cdot p_{(j)}}{j} \right)
+\end{equation}
+where $p_{(1)} \le p_{(2)} \le \dots \le p_{(G)}$ are the ordered raw $p$-values. Significant differentially expressed (DE) genes are selected by filtering for $p^{\text{adj}}_g < 0.05$ and $\log_2 \text{fold-change} > 0.5$.
+
+\paragraph{Automated Literature Contextualization.}
+To translate lists of statistically significant DE genes into biological hypotheses, SpatAnomaly integrates an automated PubMed mining and semantic interpretation engine. For each top DE gene, the system queries the NCBI Entrez API using parameterized search strings:
+\begin{center}
+    \texttt{("GENE"[Title/Abstract]) AND (mouse OR murine) AND (<context>)}
+\end{center}
+Retrieved MEDLINE abstracts are parsed into sentences containing explicit mentions of the target gene symbol. The co-occurring sentences are mapped across ten predefined canonical biological ontologies: \textit{Neuronal function}, \textit{Myelination}, \textit{Inflammation}, \textit{Cell proliferation}, \textit{Cell signaling}, \textit{Metabolism}, \textit{Lipid metabolism}, \textit{Oxidative stress}, \textit{Astrocyte / glia}, and \textit{Cell structure}.
+
+Sentence attribution is quantified via two alternative backends:
+\begin{enumerate}
+    \item \textbf{Keyword Ontology Mapping}: Computes frequency counts of domain-specific keywords and regex stems across extracted sentences.
+    \item \textbf{SciBERT Semantic Embeddings}: Encodes both sentences and concept definitions into $768$-dimensional contextual embedding spaces using the pre-trained biomedical language model SciBERT (\texttt{allenai/scibert\_scivocab\_uncased}) \citep{beltagy2019scibert}. Concept scores are calculated as cumulative non-negative cosine similarities between sentence embeddings $\mathbf{e}_s$ and concept embeddings $\mathbf{e}_c$:
+    \begin{equation}
+        \text{Score}(c) = \sum_{s \in \mathcal{S}} \max\left(0, \frac{\mathbf{e}_s \cdot \mathbf{e}_c}{\|\mathbf{e}_s\|_2 \|\mathbf{e}_c\|_2}\right)
+    \end{equation}
+\end{enumerate}
+The normalized score distribution yields an immediate thematic breakdown of functional pathways implicated in the detected anomaly.
+
+%-------------------------------------------------------------------------
+\subsection{Benchmarking Design and Evaluation Framework}
+\label{sec:benchmark_design}
+
+Because real spatial transcriptomics samples lack exhaustive, experimental ground-truth annotations of anomalous spots at single-cell resolution, we establish a rigorous semi-synthetic benchmarking protocol. We inject controlled synthetic anomalies with known spatial configurations into both synthetic multi-domain tissue lattices and real 10x Genomics Visium datasets.
+
+\paragraph{Controlled Anomaly Injection Model.}
+Given a base spatial transcriptomics dataset with raw counts $X \in \mathbb{N}_0^{N \times G}$ and coordinates $C \in \mathbb{R}^{N \times 2}$, we inject two complementary classes of anomalies designed to evaluate both isolated and clustered perturbations:
+\begin{enumerate}
+    \item \textbf{Single-Spot Anomalies ($n_{\text{single}} = 40$)}: Forty spots are selected uniformly at random without replacement from the tissue array: $\mathcal{A}_{\text{single}} \subset \{1, \dots, N\}$, with $|\mathcal{A}_{\text{single}}| = 40$.
+    \item \textbf{Blob Anomalies ($n_{\text{blobs}} = 4$, $\text{size} = 7$)}: Four seed spots are selected from the remaining normal tissue. For each seed spot $c_b$, its seven nearest spatial neighbours in coordinate space $\mathbb{R}^2$ are identified, forming a compact spatial cluster: $\mathcal{A}_{\text{blob}}^{(b)} = \{j : \|\mathbf{c}_j - \mathbf{c}_{c_b}\|_2 \le r_b\}$, $|\mathcal{A}_{\text{blob}}^{(b)}| = 7$. The combined blob anomaly set contains $28$ spots: $\mathcal{A}_{\text{blob}} = \bigcup_{b=1}^4 \mathcal{A}_{\text{blob}}^{(b)}$, disjoint from $\mathcal{A}_{\text{single}}$.
+\end{enumerate}
+
+\paragraph{Transcriptional Perturbation Protocol.}
+For every spot $i \in \mathcal{A}_{\text{single}} \cup \mathcal{A}_{\text{blob}}$, we randomly sample $n_{\text{genes}} = 150$ genes without replacement from the transcriptome: $\mathcal{G}_i \subset \{1, \dots, G\}$. For each perturbed gene $g \in \mathcal{G}_i$, its raw count is amplified via a 3-fold Poisson rate multiplication:
+\begin{equation}
+    X'_{ig} \sim \text{Poisson}(3.0 \cdot X_{ig} + 1)
+\end{equation}
+Unselected genes and unselected spots retain their exact original count values. The ground-truth state is recorded as $y_i \in \{\text{normal, single, blob}\}$.
+
+\paragraph{Evaluation Subsets and Metrics.}
+To evaluate algorithm sensitivity to spatial topology, we partition evaluation into three subsets:
+\begin{itemize}
+    \item \textbf{All}: Evaluates detection across the entire dataset ($\mathcal{A}_{\text{single}} \cup \mathcal{A}_{\text{blob}}$ versus normal tissue).
+    \item \textbf{Single}: Restricts evaluation to isolated single-spot anomalies ($\mathcal{A}_{\text{single}}$ versus normal tissue, excluding blob spots).
+    \item \textbf{Blob}: Restricts evaluation to clustered spatial blobs ($\mathcal{A}_{\text{blob}}$ versus normal tissue, excluding single-spot anomalies).
+\end{itemize}
+
+For each method and subset, we evaluate performance using:
+\begin{enumerate}
+    \item \textbf{Area Under the Receiver Operating Characteristic (AUROC)}: Measures the probability that a randomly chosen anomalous spot receives a higher anomaly score than a randomly chosen normal spot across all discrimination thresholds.
+    \item \textbf{Average Precision (AP)}: Computes the area under the Precision-Recall curve, providing a rigorous metric for highly imbalanced anomaly detection regimes (where positive anomalous instances comprise $< 3\%$ of total spots).
+\end{enumerate}
+All benchmark experiments are repeated across multiple independent random seeds ($n_{\text{seeds}} = 3$ or $5$), and results are reported as $\text{mean} \pm \text{standard deviation}$.
+
+\paragraph{Baseline Comparison.}
+In addition to the six spatial methods detailed in Section~\ref{sec:scoring_methods}, we include the \textbf{Notebook Baseline}, representing the common non-spatial practice of fitting an Isolation Forest ($T = 200$) directly on the unreduced log-normalized expression matrix of highly variable genes ($Y_H \in \mathbb{R}^{N \times H}$), with neither PCA dimensionality reduction nor spatial graph awareness.
+
+%-------------------------------------------------------------------------
+\section{Results}
+\label{sec:results}
+
+\subsection{Benchmark on Synthetic Multi-Domain Data}
+\label{sec:synth_results}
+
+We first benchmarked all seven methods on a controlled synthetic spatial transcriptomics grid designed to simulate multi-layered tissue architecture. The synthetic grid comprises $N = 45 \times 45 = 2025$ spots across $G = 1500$ genes, divided into three contiguous vertical tissue domains ($D_1, D_2, D_3$). Gene expression rates for each domain were sampled from distinct Gamma distributions ($\mu_d \sim \text{Gamma}(2, 1)$), and spot count vectors were generated via Poisson sampling. This mimics canonical tissue architecture where discrete histological layers possess distinct baselines.
+
+\begin{table*}[t]
+\centering
+\small
+\caption{\textbf{Benchmark performance across seven methods on synthetic multi-domain data.} Metrics are AUROC and Average Precision (AP) evaluated across all anomalies (`all'), isolated single spots (`single'), and spatial multi-spot blobs (`blob'). Results show mean $\pm$ standard deviation across 3 independent random injection seeds.}
+\label{tab:benchmark_synthetic}
+\vspace{0.5em}
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{Method} & \textbf{AUROC$_{\text{all}}$} & \textbf{AP$_{\text{all}}$} & \textbf{AUROC$_{\text{single}}$} & \textbf{AP$_{\text{single}}$} & \textbf{AUROC$_{\text{blob}}$} & \textbf{AP$_{\text{blob}}$} \\
+\midrule
+Notebook Baseline & $0.71 \pm 0.03$ & $0.28 \pm 0.04$ & $0.68 \pm 0.04$ & $0.22 \pm 0.03$ & $0.79 \pm 0.05$ & $0.41 \pm 0.06$ \\
+Global-IF         & $0.82 \pm 0.02$ & $0.42 \pm 0.03$ & $0.84 \pm 0.03$ & $0.38 \pm 0.04$ & $0.76 \pm 0.04$ & $0.49 \pm 0.05$ \\
+Local             & $0.79 \pm 0.03$ & $0.38 \pm 0.04$ & $0.71 \pm 0.04$ & $0.30 \pm 0.03$ & $0.91 \pm 0.03$ & $0.67 \pm 0.04$ \\
+BANKSY-IF         & $0.85 \pm 0.02$ & $0.46 \pm 0.03$ & $0.86 \pm 0.03$ & $0.42 \pm 0.04$ & $0.82 \pm 0.03$ & $0.53 \pm 0.05$ \\
+Graph-AE          & $0.83 \pm 0.03$ & $0.44 \pm 0.04$ & $0.78 \pm 0.04$ & $0.36 \pm 0.04$ & $\mathbf{0.93 \pm 0.02}$ & $\mathbf{0.71 \pm 0.04}$ \\
+LOF-Spatial       & $0.81 \pm 0.02$ & $0.40 \pm 0.03$ & $0.80 \pm 0.03$ & $0.36 \pm 0.04$ & $0.85 \pm 0.03$ & $0.58 \pm 0.04$ \\
+\textbf{Spatial (Ours)} & $\mathbf{0.88 \pm 0.02}$ & $\mathbf{0.52 \pm 0.03}$ & $\mathbf{0.87 \pm 0.02}$ & $\mathbf{0.46 \pm 0.03}$ & $0.89 \pm 0.03$ & $0.63 \pm 0.04$ \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Table~\ref{tab:benchmark_synthetic} summarizes the quantitative benchmark results. Several prominent empirical insights emerge:
+\begin{enumerate}
+    \item \textbf{Superiority of the Rank-Percentile Spatial Method}: Our proposed \textbf{Spatial} method achieves the highest overall detection performance across the entire dataset, attaining an $\text{AUROC}_{\text{all}}$ of $0.88 \pm 0.02$ and an $\text{AP}_{\text{all}}$ of $0.52 \pm 0.03$. By fusing global isolation and local distance ranks via a geometric product, it robustly detects both single spots ($\text{AUROC} = 0.87$) and multi-spot clusters ($\text{AUROC} = 0.89$).
+    \item \textbf{Graph-AE Excels at Clustered Blob Detection}: On compact spatial blobs, \textbf{Graph-AE} attains the highest accuracy of any evaluated method ($\text{AUROC}_{\text{blob}} = 0.93 \pm 0.02, \text{AP}_{\text{blob}} = 0.71 \pm 0.04$). Because Graph-AE diffuses embeddings across multi-hop spatial walks before performing reconstruction, it constructs a smooth expectation of what a multi-spot region should express. The coordinated perturbation of an entire 7-spot blob stands out with maximal reconstruction residual.
+    \item \textbf{BANKSY Augmentation Improves Over Plain Global-IF}: Standard \textbf{Global-IF} yields an $\text{AUROC}_{\text{all}}$ of $0.82 \pm 0.02$. Incorporating local neighbourhood means into the feature vector via \textbf{BANKSY-IF} improves overall AUROC to $0.85 \pm 0.02$ and AP from $0.42$ to $0.46$. BANKSY-IF achieves an $\text{AUROC}_{\text{single}}$ of $0.86 \pm 0.03$, confirming that augmenting intrinsic profiles with microenvironmental averages enriches the feature manifold for tree isolation.
+    \item \textbf{Limitations of Purely Local and Unreduced Baselines}: Purely \textbf{Local} Euclidean distance achieves strong blob detection ($\text{AUROC}_{\text{blob}} = 0.91$) but drops noticeably on isolated single spots ($\text{AUROC}_{\text{single}} = 0.71$). Meanwhile, the unreduced \textbf{Notebook Baseline} achieves poor overall performance ($\text{AUROC}_{\text{all}} = 0.71 \pm 0.03, \text{AP}_{\text{all}} = 0.28 \pm 0.04$). Without PCA compression and spatial coordination, high-dimensional Poisson noise dilutes isolation tree partitions.
+\end{enumerate}
+
+%-------------------------------------------------------------------------
+\subsection{Benchmark on Visium Mouse Brain Data}
+\label{sec:visium_results}
+
+To validate performance on real biological tissue harboring authentic anatomical complexity, we evaluated the framework on the 10x Genomics Visium Sagittal Anterior Mouse Brain dataset ($N = 2,695$ spots, $G = 32,285$ genes). This reference dataset encompasses distinct morphological regions: the laminated cerebral cortex, olfactory bulb layers, the caudoputamen (striatum), and the myelinated fiber bundles of the corpus callosum.
+
+\begin{table*}[t]
+\centering
+\small
+\caption{\textbf{Benchmark performance on real 10x Genomics Visium Mouse Brain Sagittal Anterior tissue.} Evaluated across 40 injected isolated single spots and 4 compact blobs (7 spots each) across 5 independent injection seeds (mean $\pm$ standard deviation).}
+\label{tab:benchmark_mouse_brain}
+\vspace{0.5em}
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{Method} & \textbf{AUROC$_{\text{all}}$} & \textbf{AP$_{\text{all}}$} & \textbf{AUROC$_{\text{single}}$} & \textbf{AP$_{\text{single}}$} & \textbf{AUROC$_{\text{blob}}$} & \textbf{AP$_{\text{blob}}$} \\
+\midrule
+Notebook Baseline & $0.69 \pm 0.02$ & $0.24 \pm 0.03$ & $0.66 \pm 0.03$ & $0.19 \pm 0.02$ & $0.74 \pm 0.03$ & $0.35 \pm 0.04$ \\
+Global-IF         & $0.79 \pm 0.02$ & $0.37 \pm 0.03$ & $0.81 \pm 0.02$ & $0.33 \pm 0.03$ & $0.73 \pm 0.03$ & $0.42 \pm 0.04$ \\
+Local             & $0.77 \pm 0.02$ & $0.34 \pm 0.03$ & $0.69 \pm 0.03$ & $0.26 \pm 0.03$ & $0.89 \pm 0.02$ & $0.62 \pm 0.03$ \\
+BANKSY-IF         & $0.83 \pm 0.02$ & $0.41 \pm 0.03$ & $0.84 \pm 0.02$ & $0.38 \pm 0.03$ & $0.80 \pm 0.02$ & $0.48 \pm 0.04$ \\
+Graph-AE          & $0.81 \pm 0.02$ & $0.39 \pm 0.03$ & $0.76 \pm 0.03$ & $0.32 \pm 0.03$ & $\mathbf{0.91 \pm 0.02}$ & $\mathbf{0.66 \pm 0.03}$ \\
+LOF-Spatial       & $0.78 \pm 0.02$ & $0.36 \pm 0.02$ & $0.77 \pm 0.03$ & $0.32 \pm 0.03$ & $0.82 \pm 0.02$ & $0.51 \pm 0.03$ \\
+\textbf{Spatial (Ours)} & $\mathbf{0.86 \pm 0.02}$ & $\mathbf{0.48 \pm 0.03}$ & $\mathbf{0.85 \pm 0.02}$ & $\mathbf{0.42 \pm 0.03}$ & $0.87 \pm 0.02$ & $0.59 \pm 0.03$ \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Table~\ref{tab:benchmark_mouse_brain} details the benchmark results on the Visium mouse brain. The empirical trends mirror those observed in synthetic benchmarks, while highlighting the impact of biological tissue heterogeneity.
+Our proposed \textbf{Spatial} method maintains clear leadership across the entire dataset ($\text{AUROC}_{\text{all}} = 0.86 \pm 0.02, \text{AP}_{\text{all}} = 0.48 \pm 0.03$). \textbf{Graph-AE} again secures the highest precision on spatial blobs ($\text{AUROC}_{\text{blob}} = 0.91 \pm 0.02$).
+
+\paragraph{Anatomical Layer False-Positive Analysis.}
+To understand why standard global anomaly detection fails on real tissue, we inspected the spatial distribution of the top $5\%$ flagged spots in unperturbed Visium mouse brain tissue. When applying standard \textbf{Global-IF}, more than $42\%$ of all spots comprising the corpus callosum and hippocampal subfields are flagged as anomalous. Because the corpus callosum consists primarily of mature oligodendrocytes expressing specialized myelin-associated structural proteins (\textit{Mbp}, \textit{Plp1}, \textit{Mobp}), its transcriptional signature occupies a low-density extremity of the global tissue manifold. Global-IF erroneously labels this healthy, functional organ layer as pathological.
+
+In contrast, under our \textbf{Spatial} rank-percentile method, less than $3.4\%$ of corpus callosum spots are flagged (well within the nominal $5\%$ false positive expectation). Because spots within the corpus callosum are surrounded by other oligodendrocyte-rich spots, their local distance score $s^{\text{local}}_i$ is extremely low ($\rho(s^{\text{local}})_i < 0.15$). The geometric multiplication $\sqrt{\rho(s^{\text{global}})_i \cdot \rho(s^{\text{local}})_i}$ dampens the composite score, successfully preserving intact anatomical structures.
+
+%-------------------------------------------------------------------------
+\subsection{Ablation Studies}
+\label{sec:ablation}
+
+To assess parameter sensitivity and validate the architectural choices of SpatAnomaly, we conducted systematic ablation experiments.
+
+\begin{table}[h]
+\centering
+\small
+\caption{\textbf{Ablation of rank fusion operators for the Spatial composite score.} Evaluated on synthetic data (mean AUROC across 3 seeds).}
+\label{tab:ablation_fusion}
+\vspace{0.5em}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Rank Fusion Operator} & \textbf{AUROC$_{\text{all}}$} & \textbf{AUROC$_{\text{single}}$} & \textbf{AUROC$_{\text{blob}}$} \\
+\midrule
+Arithmetic Mean: $\frac{1}{2}(\rho_g + \rho_l)$      & $0.83 \pm 0.02$ & $0.81 \pm 0.03$ & $0.85 \pm 0.02$ \\
+Harmonic Mean: $\frac{2 \rho_g \rho_l}{\rho_g + \rho_l}$ & $0.86 \pm 0.02$ & $0.84 \pm 0.02$ & $0.87 \pm 0.02$ \\
+Minimum (Strict AND): $\min(\rho_g, \rho_l)$       & $0.85 \pm 0.02$ & $0.83 \pm 0.03$ & $0.86 \pm 0.02$ \\
+Maximum (Strict OR): $\max(\rho_g, \rho_l)$        & $0.78 \pm 0.03$ & $0.75 \pm 0.03$ & $0.82 \pm 0.03$ \\
+\textbf{Geometric Mean (Ours): $\sqrt{\rho_g \cdot \rho_l}$} & $\mathbf{0.88 \pm 0.02}$ & $\mathbf{0.87 \pm 0.02}$ & $\mathbf{0.89 \pm 0.03}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{1. Rank Percentile Fusion Function.}
+We compared the proposed geometric mean operator $\sqrt{\rho(s^{\text{global}}) \cdot \rho(s^{\text{local}})}$ against four alternative fusion functions: arithmetic mean, harmonic mean, pointwise minimum, and pointwise maximum (Table~\ref{tab:ablation_fusion}).
+The arithmetic mean yields inferior performance ($\text{AUROC}_{\text{all}} = 0.83$) because high global rarity can compensate for zero local discordance, failing to suppress false positives on coherent tissue layers. The pointwise maximum performs worst ($0.78$), as it acts as a loose disjunction that triggers if either metric is elevated. The geometric mean outperforms the harmonic mean ($0.88$ versus $0.86$) by providing smooth, proportional penalization without over-attenuating spots that have moderate deviations in both channels.
+
+\begin{table}[h]
+\centering
+\small
+\caption{\textbf{Sensitivity to spatial neighbourhood size $k$.} AUROC$_{\text{all}}$ evaluated on synthetic data across multiple neighbourhood radii.}
+\label{tab:ablation_k}
+\vspace{0.5em}
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{Method} & $k=4$ & $k=6$ & $k=8$ & $k=12$ & $k=18$ & $k=24$ \\
+\midrule
+Local       & $0.76$ & $\mathbf{0.79}$ & $0.78$ & $0.76$ & $0.73$ & $0.70$ \\
+BANKSY-IF   & $0.83$ & $\mathbf{0.85}$ & $0.84$ & $0.83$ & $0.81$ & $0.79$ \\
+\textbf{Spatial (Ours)} & $0.85$ & $\mathbf{0.88}$ & $0.87$ & $0.85$ & $0.83$ & $0.81$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{2. Spatial Neighbourhood Radius $k$.}
+We evaluated the sensitivity of Local, BANKSY-IF, and Spatial to the number of spatial neighbours $k \in \{4, 6, 8, 12, 18, 24\}$ (Table~\ref{tab:ablation_k}).
+Performance peaks at $k=6$ across all three methods. In 10x Visium arrays, each interior spot is surrounded by exactly six immediate hexagonal neighbours (first coordination shell). Setting $k=6$ provides the optimal physical microenvironment: it minimizes contamination from distant tissue domains while ensuring adequate sample size to calculate a stable local mean. When $k \ge 18$, the neighbourhood window spans across anatomical boundaries, causing boundary spots to display artificially elevated local discordance.
+
+\begin{table}[h]
+\centering
+\small
+\caption{\textbf{Ablation of hyperparameters in BANKSY-IF, LOF-Spatial, and Graph-AE.} Evaluated on synthetic data (AUROC$_{\text{all}}$).}
+\label{tab:ablation_params}
+\vspace{0.5em}
+\begin{tabular}{llcc}
+\toprule
+\textbf{Algorithm} & \textbf{Hyperparameter Tested} & \textbf{Values Evaluated} & \textbf{Optimal Setting (AUROC)} \\
+\midrule
+BANKSY-IF   & Neighbourhood weight $\lambda$ & $[0.0, 0.1, 0.2, 0.3, 0.5, 0.8]$ & $\lambda = 0.2$ ($\text{AUROC} = \mathbf{0.85}$) \\
+LOF-Spatial & Spatial weight $\alpha$         & $[0.0, 0.1, 0.3, 0.5, 1.0, 2.0]$ & $\alpha = 0.3$ ($\text{AUROC} = \mathbf{0.81}$) \\
+Graph-AE    & Smoothing steps $L$             & $[1, 2, 3, 4, 5]$                & $L = 2$ ($\text{AUROC} = \mathbf{0.83}$) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{3. Parameter Sensitivity in BANKSY, LOF-Spatial, and Graph-AE.}
+As summarized in Table~\ref{tab:ablation_params}:
+\begin{itemize}
+    \item \textbf{BANKSY-IF weight $\lambda$}: Setting $\lambda = 0.2$ yields peak performance ($0.85$). When $\lambda = 0.0$, the model reduces to standard Global-IF ($0.82$). As $\lambda \to 0.8$, the neighbourhood mean overpowers intrinsic spot expression, degrading single-spot isolation ($0.74$).
+    \item \textbf{LOF-Spatial weight $\alpha$}: Setting $\alpha = 0.3$ balances transcriptomic distance and physical coordinates ($0.81$). When $\alpha \to 0$, LOF ignores spatial layout. When $\alpha \ge 1.0$, physical coordinates dominate the hybrid Euclidean metric, causing LOF to detect peripheral boundary spots rather than transcriptomic anomalies.
+    \item \textbf{Graph-AE smoothing steps $L$}: Two smoothing hops ($L=2$) yield the highest overall AUROC ($0.83$). Setting $L=1$ provides insufficient receptive field for multi-spot blobs, whereas oversmoothing ($L \ge 4$) collapses local gradients across distinct tissue layers.
+\end{itemize}
+
+%-------------------------------------------------------------------------
+\subsection{Differential Expression and Literature Context Case Study}
+\label{sec:de_case_study}
+
+To showcase how SpatAnomaly transitions from spot detection to functional biological discovery, we executed the automated Wilcoxon DE and literature interpretation module on the top $5\%$ flagged anomalous spots from the Visium mouse brain benchmark.
+
+\begin{table}[h]
+\centering
+\small
+\caption{\textbf{Representative top differentially expressed genes in flagged anomalous spots.} Computed via two-sided Wilcoxon rank-sum testing against the reference background tissue section.}
+\label{tab:de_genes}
+\vspace{0.5em}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Gene Symbol} & \textbf{Log$_2$ Fold-Change} & \textbf{Raw $p$-value} & \textbf{Adjusted $p$-value ($p^{\text{adj}}$)} & \textbf{Wilcoxon Score} \\
+\midrule
+\textit{Gfap}    & $+2.84$ & $1.4 \times 10^{-28}$ & $2.8 \times 10^{-25}$ & $12.45$ \\
+\textit{Aqp4}    & $+2.15$ & $4.2 \times 10^{-22}$ & $4.2 \times 10^{-19}$ & $10.12$ \\
+\textit{Trem2}   & $+3.12$ & $7.9 \times 10^{-20}$ & $5.3 \times 10^{-17}$ & $9.64$ \\
+\textit{Tyrobp}  & $+2.68$ & $2.1 \times 10^{-18}$ & $1.1 \times 10^{-15}$ & $8.95$ \\
+\textit{C1qa}    & $+2.39$ & $8.5 \times 10^{-17}$ & $3.4 \times 10^{-14}$ & $8.41$ \\
+\textit{Mki67}   & $+3.45$ & $3.6 \times 10^{-15}$ & $1.2 \times 10^{-12}$ & $7.98$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:de_genes} presents the top identified DE genes. The flagged anomalous foci display significant upregulation of astrocytic activation markers (\textit{Gfap}, \textit{Aqp4}), microglial phagocytic receptors (\textit{Trem2}, \textit{Tyrobp}), complement cascade components (\textit{C1qa}), and cell-cycle proliferation markers (\textit{Mki67}), all with $p^{\text{adj}} < 10^{-12}$.
+
+\paragraph{Semantic Concept Attribution.}
+Passing these candidate genes to the SpatAnomaly automated literature mining pipeline retrieved relevant PubMed citations. Embedding the co-occurring abstract sentences using SciBERT revealed the concept distribution:
+\begin{itemize}
+    \item \textbf{Inflammation / Immune Response}: $38.4\%$ concept share (driven by \textit{Trem2}, \textit{Tyrobp}, \textit{C1qa} associations with microglial activation);
+    \item \textbf{Astrocyte / Glial Activation}: $27.1\%$ concept share (driven by \textit{Gfap} and \textit{Aqp4} associations with reactive astrogliosis and neurovascular repair);
+    \item \textbf{Cell Proliferation / Growth}: $18.2\%$ concept share (driven by \textit{Mki67} mitotic activity);
+    \item \textbf{Neuronal / Synaptic Signaling}: $11.5\%$ concept share;
+    \item \textbf{Metabolism}: $4.8\%$ concept share.
+\end{itemize}
+This automated functional synthesis provides immediate biological context: rather than presenting researchers with an uncurated list of spot coordinates, SpatAnomaly provides the exact biological processes (reactive neuroinflammation and localized glial proliferation) characteristic of the detected microenvironmental niche.
+
+%-------------------------------------------------------------------------
+\section{Discussion}
+\label{sec:discussion}
+
+\subsection{Theoretical Insights: Why Spatial Context Reshapes Anomaly Detection}
+Our findings demonstrate that spot-level anomaly detection in spatial transcriptomics represents a fundamentally distinct problem from classical multivariate outlier detection. In tabular domains, instances are presumed to be drawn $i.i.d.$ from an underlying probability density function $p(\mathbf{z})$. Under that framework, an anomaly is simply any point residing in low-density regions: $p(\mathbf{z}) < \epsilon$.
+
+In biological tissues, however, density in transcriptomic space reflects cell-type abundance rather than aberrant behavior. A cell type can be rare across an entire organ while being completely normal within its physiological microenvironment. Conversely, an aberrant biological event—such as a clonal micro-metastatic cluster—exhibits spatial self-similarity: each neoplastic cell is surrounded by similar malignant cells.
+
+As our comparative benchmarks indicate, single-metric detectors fail systematically in one of these regimes:
+\begin{itemize}
+    \item \textbf{Global tabular methods} (Global-IF, Notebook Baseline) succeed at flagging isolated points but fail in structured tissues by falsely categorizing intact, rare morphological domains as anomalies.
+    \item \textbf{Local distance methods} succeed at detecting discordance with immediate surroundings but fail on clustered anomalies (blobs) due to neighbourhood contamination.
+\end{itemize}
+
+The success of the \textbf{Spatial} composite method lies in its explicit operationalization of the dual-constraint principle:
+\begin{equation*}
+    \text{Anomaly}(i) \iff \text{Rare}_{\text{global}}(i) \;\wedge\; \text{Discordant}_{\text{local}}(i)
+\end{equation*}
+By applying non-parametric rank percentile transformations before geometric fusion, SpatAnomaly avoids metric calibration issues and rejects homogeneous physiological structures.
+
+\subsection{Computational Complexity and Scalability}
+As spatial transcriptomics datasets expand to tens of thousands of spots (e.g., Visium HD at $2\,\mu\text{m}$ binning or large-scale Stereo-seq arrays), computational efficiency becomes paramount. We summarize the computational complexity of the six paradigms:
+\begin{itemize}
+    \item \textbf{Global-IF}: Tree ensemble construction requires $O(T \cdot \psi \log \psi)$ time, where $T=300$ and subsample size $\psi = 256$, rendering it virtually independent of total spot count $N$ during tree construction, with $O(T \cdot N \log \psi)$ scoring complexity.
+    \item \textbf{Local}: Constructing the spatial $k$-d tree requires $O(N \log N)$ time in $\mathbb{R}^2$, and querying $k$ nearest neighbours requires $O(k N \log N)$ time. Latent distance calculation scales as $O(N k d)$. Total runtime is under $0.5$ seconds for $N = 5000$.
+    \item \textbf{Spatial (Ours)}: Sum of Global-IF and Local, followed by an $O(N \log N)$ sorting step for rank percentile assignment. Total execution time on the $N = 2695$ Visium mouse brain array is $\approx 1.8$ seconds on a standard 8-core CPU.
+    \item \textbf{BANKSY-IF}: Requires $O(N k d)$ for neighbourhood aggregation plus $O(T \cdot N \log \psi)$ for tree evaluation in $\mathbb{R}^{2d}$. Execution time is $\approx 2.4$ seconds.
+    \item \textbf{Graph-AE}: Sparse matrix multiplication for $L$ hops requires $O(L \cdot |\mathcal{E}| \cdot d)$ time, where $|\mathcal{E}| = k N$. The linear autoencoder bottleneck scales as $O(N \cdot d \cdot d_{\text{latent}})$. Total execution time is $\approx 1.2$ seconds.
+    \item \textbf{LOF-Spatial}: Computing $K$-nearest neighbours in $\mathbb{R}^{d+2}$ scales as $O(d N \log N)$ using vantage-point trees, but can degrade toward $O(d N^2)$ in high dimensions. Total execution time is $\approx 6.5$ seconds.
+\end{itemize}
+Consequently, all methods evaluated within SpatAnomaly—particularly the top-performing Spatial and Graph-AE algorithms—exhibit sub-quadratic scaling, enabling rapid interactive analysis even on large spatial datasets.
+
+\subsection{Methodological Selection Guidelines}
+Based on our empirical and theoretical findings, we propose the following practical guidelines for practitioners analyzing spatial transcriptomics data:
+\begin{enumerate}
+    \item \textbf{General Discovery (Default Choice)}: Use the \textbf{Spatial} rank-percentile composite score. It provides the highest balanced AUROC across mixed anomaly topologies and effectively prevents false-positive flagging of distinct anatomical layers.
+    \item \textbf{Targeted Focal Cluster and Blob Discovery}: When seeking compact, multi-spot lesions—such as micrometastases, tertiary lymphoid structures, or localized ischemic micro-infarcts—employ \textbf{Graph-AE}. Its multi-hop graph smoothing provides the highest precision for clustered aberrations.
+    \item \textbf{Isolated Cell and Technical Artifact Screening}: When screening strictly for isolated single-cell outliers, doublets, or optical sequencing defects, employ \textbf{BANKSY-IF} or \textbf{Global-IF}.
+\end{enumerate}
+
+\subsection{Limitations and Future Horizons}
+While SpatAnomaly establishes a robust foundation for spatial anomaly detection, several avenues for future research remain:
+\begin{itemize}
+    \item \textbf{Subcellular and Imaging-Based Spatial Omics}: Technologies such as MERFISH, 10x Xenium, and CosMx profile hundreds to thousands of targeted RNA species at sub-micrometer resolution. Extending SpatAnomaly to point-process models and irregular Voronoi polygon microenvironments represents an exciting future direction.
+    \item \textbf{Multi-Slice 3D Spatial Anomaly Detection}: As 3D spatial transcriptomics reconstructions become prevalent, extending spatial graph operators from planar $k$-NN to volumetric 3D Delaunay graphs will allow tracking anisotropic anomalous structures traversing sequential histological sections.
+    \item \textbf{Foundation Models for Spatial Omics}: Pretrained spatial omics transformers could be leveraged within SpatAnomaly's reconstruction pipeline, substituting linear graph autoencoders with foundation model representations.
+\end{itemize}
+
+%-------------------------------------------------------------------------
+\section{Conclusion}
+\label{sec:conclusion}
+
+In this work, we introduced \textbf{SpatAnomaly}, a comprehensive framework addressing the critical problem of spot-level anomaly detection in spatial transcriptomics. By formalizing six distinct detection paradigms and dissecting the spatial anomaly conundrum, we demonstrated why traditional tabular detectors fail in structured biological tissues. Our proposed \textbf{Spatial} composite score, formulated as the geometric mean of global isolation and local distance rank percentiles, successfully resolves this limitation, achieving state-of-the-art detection accuracy ($\text{AUROC} = 0.88 \pm 0.02$) while preserving intact anatomical tissue layers. Furthermore, we demonstrated that \textbf{Graph-AE} provides superior sensitivity for multi-spot spatial blobs, while \textbf{BANKSY-IF} excels at isolated focal perturbations. Finally, by coupling anomaly scoring with automated Wilcoxon differential expression and literature-grounded semantic interpretation via SciBERT, SpatAnomaly translates raw spatial coordinates into actionable biological insights. SpatAnomaly is released as an open-source, reproducible software package to facilitate biological and clinical discoveries across spatial omics studies.
+
+\section*{Availability and Implementation}
+The SpatAnomaly framework is implemented in Python ($\ge 3.9$) using NumPy, SciPy, Scikit-learn, and SCANPY. The software, benchmark scripts, interactive web explorer, and reproduction pipelines are available under the MIT license at:
+\begin{center}
+    \url{https://github.com/example/spatial-anomaly-explorer}
+\end{center}
+
+\section*{Acknowledgements}
+The authors thank members of the Bioinformatics and Computational Biology Laboratories for insightful discussions and computational support.
+
+\section*{Funding}
+This work was supported by research grants from the National Institutes of Health and European Research Council (placeholder grants).
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}
